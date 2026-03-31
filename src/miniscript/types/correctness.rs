@@ -168,6 +168,24 @@ impl Property for Correctness {
         }
     }
 
+    fn from_pk_shrincs() -> Self {
+        Correctness {
+            base: Base::B,
+            input: Input::OneNonZero,
+            dissatisfiable: true,
+            unit: true,
+        }
+    }
+
+    fn from_multishrincs(_: usize, _: usize) -> Self {
+        Correctness {
+            base: Base::B,
+            input: Input::Any,
+            dissatisfiable: true,
+            unit: true,
+        }
+    }
+
     fn from_hash() -> Self {
         Correctness {
             base: Base::B,

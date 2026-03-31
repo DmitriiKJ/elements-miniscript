@@ -254,6 +254,12 @@ pub trait Property: Sized {
     /// Type property of a `MultiA` fragment
     fn from_multi_a(k: usize, n: usize) -> Self;
 
+    /// Type property of a `PkShrincs` fragment
+    fn from_pk_shrincs() -> Self;
+
+    /// Type property of a `MultiShrincs` fragment
+    fn from_multishrincs(k: usize, n: usize) -> Self;
+
     /// Type property of a hash fragment
     fn from_hash() -> Self;
 
@@ -421,6 +427,20 @@ impl Property for Type {
         Type {
             corr: Property::from_multi_a(k, n),
             mall: Property::from_multi_a(k, n),
+        }
+    }
+
+    fn from_pk_shrincs() -> Self {
+        Type {
+            corr: Property::from_pk_shrincs(),
+            mall: Property::from_pk_shrincs(),
+        }
+    }
+
+    fn from_multishrincs(k: usize, n: usize) -> Self {
+        Type {
+            corr: Property::from_multishrincs(k, n),
+            mall: Property::from_multishrincs(k, n),
         }
     }
 
@@ -664,6 +684,23 @@ impl Type {
                     Terminal::MultiA(..) => Ok(Self::from_multi_a(k, pks.len())),
                     _ => unreachable!(),
                 }
+            }
+            Terminal::PkShrincs(..) => Ok(Self::from_pk_shrincs()),
+            Terminal::MultiShrincs(k, ref pks) => {
+                if k == 0 {
+                    return Err(Error {
+                        fragment: fragment.clone(),
+                        error: ErrorKind::ZeroThreshold,
+                    });
+                }
+                if k > pks.len() {
+                    return Err(Error {
+                        fragment: fragment.clone(),
+                        error: ErrorKind::OverThreshold(k, pks.len()),
+                    });
+                }
+
+                Ok(Self::from_multishrincs(k, pks.len()))
             }
             Terminal::After(t) => {
                 // Note that for CLTV this is a limitation not of Bitcoin but Miniscript. The

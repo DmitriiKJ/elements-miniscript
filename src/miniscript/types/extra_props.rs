@@ -269,6 +269,40 @@ impl Property for ExtData {
         }
     }
 
+    fn from_pk_shrincs() -> Self {
+        ExtData {
+            pk_cost: 33,
+            has_free_verify: false,
+            ops: OpLimits::new(1, Some(0), Some(0)),
+
+            stack_elem_count_sat: Some(162), // if state = 158/159 in a statefel signature
+            stack_elem_count_dissat: Some(1),
+
+            max_sat_size: Some((3002, 3002)), // max stateful size
+            max_dissat_size: Some((1, 1)),
+            timelock_info: TimelockInfo::default(),
+            exec_stack_elem_count_sat: Some(1),
+            exec_stack_elem_count_dissat: Some(1), 
+        }
+    }
+
+    fn from_multishrincs(k: usize, n: usize) -> Self {
+        let num_cost = if k > 16 { 2 } else { 1 };
+
+        ExtData {
+            pk_cost: num_cost + 33 * n + 1 + (n - 1) + 1,
+            has_free_verify: true,
+            ops: OpLimits::new(n, Some(0), Some(0)),
+            stack_elem_count_sat: Some(162 * k + (n - k)),
+            stack_elem_count_dissat: Some(n),
+            max_sat_size: Some((3002 * k + (n - k), 3002 * k + (n - k))),
+            max_dissat_size: Some((n, n)),
+            timelock_info: TimelockInfo::default(),
+            exec_stack_elem_count_sat: Some(2),
+            exec_stack_elem_count_dissat: Some(2),
+        }
+    }
+
     fn from_hash() -> Self {
         //never called directly
         unreachable!()
@@ -932,6 +966,23 @@ impl ExtData {
                     Terminal::MultiA(..) => Ok(Self::from_multi_a(k, pks.len())),
                     _ => unreachable!(),
                 }
+            }
+            Terminal::PkShrincs(..) => Ok(Self::from_pk_shrincs()),
+            Terminal::MultiShrincs(k, ref pks) => {
+                if k == 0 {
+                    return Err(Error {
+                        fragment: fragment.clone(),
+                        error: ErrorKind::ZeroThreshold,
+                    });
+                }
+                if k > pks.len() {
+                    return Err(Error {
+                        fragment: fragment.clone(),
+                        error: ErrorKind::OverThreshold(k, pks.len()),
+                    });
+                }
+
+                Ok(Self::from_multishrincs(k, pks.len()))
             }
             Terminal::After(t) => {
                 // Note that for CLTV this is a limitation not of Bitcoin but Miniscript. The

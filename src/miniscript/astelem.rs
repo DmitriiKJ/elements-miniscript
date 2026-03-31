@@ -13,6 +13,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use bitcoin::hashes::hash160;
+use elements::opcodes::all::{OP_NOP4 as OP_SHRINCS, OP_NOP5 as OP_SHRINCSADD};
 use elements::{opcodes, script, Sequence};
 
 use super::limits::{MAX_SCRIPT_ELEMENT_SIZE, MAX_STANDARD_P2WSH_STACK_ITEM_SIZE};
@@ -122,6 +123,8 @@ impl<Pk: MiniscriptKey, Ctx: ScriptContext, Ext: Extension> Terminal<Pk, Ctx, Ex
             }
             Terminal::Thresh(_, ref subs) => subs.iter().all(|sub| sub.real_for_each_key(pred)),
             Terminal::Multi(_, ref keys) | Terminal::MultiA(_, ref keys) => keys.iter().all(pred),
+            Terminal::PkShrincs(..) => true,
+            Terminal::MultiShrincs(..) => true,
             Terminal::Ext(ref _e) => true,
         }
     }
@@ -200,6 +203,11 @@ impl<Pk: MiniscriptKey, Ctx: ScriptContext, Ext: Extension> Terminal<Pk, Ctx, Ex
                 let keys: Result<Vec<Q>, _> = keys.iter().map(|k| t.pk(k)).collect();
                 Terminal::MultiA(k, keys?)
             }
+            Terminal::PkShrincs(ref p) => Terminal::PkShrincs(p.to_vec()),
+            Terminal::MultiShrincs(k, ref keys) => {
+                let keys: Vec<Vec<u8>> = keys.iter().map(|k| k.to_vec()).collect();
+                Terminal::MultiShrincs(k, keys)
+            }
             // Translate Pk does not translate extensions
             // use TranslateExt
             Terminal::Ext(ref e) => Terminal::Ext(e.clone()),
@@ -275,6 +283,8 @@ impl<Pk: MiniscriptKey, Ctx: ScriptContext, Ext: Extension> Terminal<Pk, Ctx, Ex
             }
             Terminal::Multi(k, ref keys) => Terminal::Multi(k, keys.clone()),
             Terminal::MultiA(k, ref keys) => Terminal::MultiA(k, keys.clone()),
+            Terminal::PkShrincs(ref p) => Terminal::PkShrincs(p.clone()),
+            Terminal::MultiShrincs(k, ref keys) => Terminal::MultiShrincs(k, keys.clone()),
             Terminal::Ext(ref e) => Terminal::Ext(e.translate_ext(t)?),
         };
         Ok(frag)
@@ -393,6 +403,14 @@ where
                     }
                     f.write_str(")")
                 }
+                Terminal::PkShrincs(ref pk) => write!(f, "pk_shr({})", hex::encode(pk)),
+                Terminal::MultiShrincs(k, ref keys) => {
+                    write!(f, "multi_shr({}", k)?;
+                    for k in keys {
+                        write!(f, ",{}", hex::encode(k))?;
+                    }
+                    f.write_str(")")
+                }
                 _ => unreachable!(),
             }
         }
@@ -456,6 +474,14 @@ where
                 write!(f, "multi_a({}", k)?;
                 for k in keys {
                     write!(f, ",{}", k)?;
+                }
+                f.write_str(")")
+            }
+            Terminal::PkShrincs(ref pk) => write!(f, "pk_shr({})", hex::encode(pk)),
+            Terminal::MultiShrincs(k, ref keys) => {
+                write!(f, "multi_shr({}", k)?;
+                for k in keys {
+                    write!(f, ",{}", hex::encode(k))?;
                 }
                 f.write_str(")")
             }
@@ -645,6 +671,50 @@ impl_from_tree!(
                     // must be multi_a
                     pks.map(|pks| Terminal::MultiA(k, pks))
                 }
+            }
+            ("pk_shr", 1) => {
+                expression::terminal(&top.args[0], |x| {
+                    hex::decode(x)
+                        .map_err(|_| "Invalid hex for pk_shr")
+                        .and_then(|bytes| {
+                            if bytes.len() == 32 {
+                                Ok(Terminal::PkShrincs(bytes))
+                            } else {
+                                Err("pk_shr key must be exactly 32 bytes")
+                            }
+                        })
+                })
+            }
+            ("multi_shr", n) => {
+                if n == 0 {
+                    return Err(errstr("no arguments given"));
+                }
+                let k = expression::terminal(&top.args[0], expression::parse_num::<u32>)? as usize;
+                if k > n - 1 {
+                    return Err(errstr("higher threshold than there were keys in multi"));
+                }
+
+                let pks: Result<Vec<Vec<u8>>, _> = top.args[1..]
+                    .iter()
+                    .map(|sub| {
+                        expression::terminal(sub, |x| {
+                            hex::decode(x).map_err(|_| {
+                                crate::Error::Unexpected("Invalid hex string in MultiShrincs".to_string())
+                            })
+                            .and_then(|bytes| {
+                                if bytes.len() == 32 {
+                                    Ok(bytes)
+                                } else {
+                                    Err(crate::Error::Unexpected(
+                                        "MultiShrincs key must be exactly 32 bytes".to_string()
+                                    ))
+                                }
+                            })
+                        })
+                    })
+                    .collect();
+
+                pks.map(|pks| Terminal::MultiShrincs(k, pks))
             }
             (name, _num_child) => {
                 // If nothing matches try to parse as extension
@@ -916,6 +986,19 @@ impl<Pk: MiniscriptKey, Ctx: ScriptContext, Ext: Extension> Terminal<Pk, Ctx, Ex
                     .push_int(k as i64)
                     .push_opcode(opcodes::all::OP_NUMEQUAL)
             }
+            Terminal::PkShrincs(ref pk) => builder.push_slice(pk).push_opcode(OP_SHRINCS),
+            Terminal::MultiShrincs(k, ref keys) => {
+                // keys must be atleast len 1 here, guaranteed by typing rules
+                builder = builder.push_slice(&keys[0]);
+                builder = builder.push_opcode(OP_SHRINCS);
+                for pk in keys.iter().skip(1) {
+                    builder = builder.push_slice(pk);
+                    builder = builder.push_opcode(OP_SHRINCSADD);
+                }
+                builder
+                    .push_int(k as i64)
+                    .push_opcode(opcodes::all::OP_NUMEQUAL)
+            }
             Terminal::Ext(ref e) => e.push_to_builder(builder),
         }
     }
@@ -975,6 +1058,13 @@ impl<Pk: MiniscriptKey, Ctx: ScriptContext, Ext: Extension> Terminal<Pk, Ctx, Ex
                 script_num_size(k)
                     + 1 // NUMEQUAL
                     + pks.iter().map(|pk| Ctx::pk_len(pk)).sum::<usize>() // n keys
+                    + pks.len() // n times CHECKSIGADD
+            }
+            Terminal::PkShrincs(_) => 34,
+            Terminal::MultiShrincs(k, ref pks) => {
+                script_num_size(k)
+                    + 1 // NUMEQUAL
+                    + pks.len() * 33 // n keys
                     + pks.len() // n times CHECKSIGADD
             }
             Terminal::Ext(ref e) => e.script_size(),

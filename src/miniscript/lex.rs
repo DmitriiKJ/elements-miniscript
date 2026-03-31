@@ -88,6 +88,8 @@ pub enum Token<'s> {
     ScriptNumToLe64,
     Le64ToScriptNum,
     Dup2,
+    Shrincs,
+    ShrincsAdd,
 }
 
 impl<'s> fmt::Display for Token<'s> {
@@ -219,6 +221,12 @@ pub fn lex(script: &script::Script) -> Result<Vec<Token<'_>>, Error> {
             }
             script::Instruction::Op(opcodes::all::OP_CHECKSIG) => {
                 ret.push(Token::CheckSig);
+            }
+            script::Instruction::Op(opcodes::all::OP_NOP4) => {
+                ret.push(Token::Shrincs);
+            }
+            script::Instruction::Op(opcodes::all::OP_NOP5) => {
+                ret.push(Token::ShrincsAdd);
             }
             script::Instruction::Op(opcodes::all::OP_CHECKSIGFROMSTACK) => {
                 ret.push(Token::CheckSigFromStack);

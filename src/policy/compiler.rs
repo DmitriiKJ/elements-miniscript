@@ -214,6 +214,23 @@ impl CompilerExtData {
                     _ => unreachable!(),
                 }
             }
+            Terminal::PkShrincs(..) => Ok(Self::from_pk_shrincs()),
+            Terminal::MultiShrincs(k, ref pks) => {
+                if k == 0 {
+                    return Err(Error {
+                        fragment: fragment.clone(),
+                        error: ErrorKind::ZeroThreshold,
+                    });
+                }
+                if k > pks.len() {
+                    return Err(Error {
+                        fragment: fragment.clone(),
+                        error: ErrorKind::OverThreshold(k, pks.len()),
+                    });
+                }
+
+                Ok(Self::from_multishrincs(k, pks.len()))
+            }
             Terminal::After(t) => {
                 // Note that for CLTV this is a limitation not of Bitcoin but Miniscript. The
                 // number on the stack would be a 5 bytes signed integer but Miniscript's B type
@@ -378,6 +395,22 @@ impl Property for CompilerExtData {
             branch_prob: None,
             sat_cost: 66.0 * k as f64 + (n - k) as f64,
             dissat_cost: Some(n as f64), /* <w_n> ... <w_1> := 0x00 ... 0x00 (n times) */
+        }
+    }
+
+    fn from_pk_shrincs() -> Self {
+        CompilerExtData {
+            branch_prob: None,
+            sat_cost: 2882.0,
+            dissat_cost: Some(1.0), 
+        }
+    }
+
+    fn from_multishrincs(k: usize, n: usize) -> Self {
+        CompilerExtData {
+            branch_prob: None,
+            sat_cost: 2882.0 * k as f64 + (n - k) as f64,
+            dissat_cost: Some(n as f64), 
         }
     }
 

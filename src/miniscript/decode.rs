@@ -189,6 +189,10 @@ pub enum Terminal<Pk: MiniscriptKey, Ctx: ScriptContext, Ext: Extension = NoExt>
     Multi(usize, Vec<Pk>),
     /// `<key> CHECKSIG (<key> CHECKSIGADD)*(n-1) k NUMEQUAL`
     MultiA(usize, Vec<Pk>),
+    /// `<key>` OP_SHRINCS
+    PkShrincs(Vec<u8>),
+    /// `<key> SHRINCS (<key> SHRINCSADD)*(n-1) k NUMEQUAL`
+    MultiShrincs(usize, Vec<Vec<u8>>),
     /// Extensions
     Ext(Ext),
 }
@@ -304,6 +308,14 @@ pub fn parse<Ctx: ScriptContext, Ext: ParseableExt>(
                     Tk::CheckSig => {
                         non_term.push(NonTerm::Check);
                         non_term.push(NonTerm::Expression);
+                    },
+                    Tk::Shrincs => {
+                        match_token!(
+                            tokens,
+                            Tk::Bytes32(pk) => {
+                                term.reduce0(Terminal::PkShrincs(pk.to_vec()))?
+                            },
+                        );
                     },
                     // pubkeyhash and [T] VERIFY and [T] 0NOTEQUAL
                     Tk::Verify => match_token!(
@@ -467,28 +479,48 @@ pub fn parse<Ctx: ScriptContext, Ext: ParseableExt>(
                         keys.reverse();
                         term.reduce0(Terminal::Multi(k as usize, keys))?;
                     },
-                    // MultiA
                     Tk::NumEqual, Tk::Num(k) => {
                         // Check size before allocating keys
                         if k > (MAX_BLOCK_WEIGHT/32) as u32 {
                             return Err(Error::MultiATooManyKeys((MAX_BLOCK_WEIGHT/32) as u32))
                         }
-                        let mut keys = Vec::with_capacity(k as usize); // atleast k capacity
-                        while tokens.peek() == Some(&Tk::CheckSigAdd) {
+
+                        if tokens.peek() == Some(&Tk::ShrincsAdd) || tokens.peek() == Some(&Tk::Shrincs) {
+                            // MultiShrincs
+                            let mut keys = Vec::with_capacity(k as usize);
+
+                            while tokens.peek() == Some(&Tk::ShrincsAdd) {
+                                match_token!(
+                                    tokens,
+                                    Tk::ShrincsAdd, Tk::Bytes32(pk) => keys.push(pk.to_vec()),
+                                );
+                            }
+                            // OP_SHRINCS
                             match_token!(
                                 tokens,
-                                Tk::CheckSigAdd, Tk::Bytes32(pk) => keys.push(<Ctx::Key>::from_slice(pk)
+                                Tk::Shrincs, Tk::Bytes32(pk) => keys.push(pk.to_vec()),
+                            );
+                            keys.reverse();
+                            term.reduce0(Terminal::MultiShrincs(k as usize, keys))?;
+                        } else {
+                            // MultiA
+                            let mut keys = Vec::with_capacity(k as usize); // atleast k capacity
+                            while tokens.peek() == Some(&Tk::CheckSigAdd) {
+                                match_token!(
+                                    tokens,
+                                    Tk::CheckSigAdd, Tk::Bytes32(pk) => keys.push(<Ctx::Key>::from_slice(pk)
+                                        .map_err(|e| Error::PubKeyCtxError(e, Ctx::name_str()))?),
+                                );
+                            }
+                            // Last key must be with a CheckSig
+                            match_token!(
+                                tokens,
+                                Tk::CheckSig, Tk::Bytes32(pk) => keys.push(<Ctx::Key>::from_slice(pk)
                                     .map_err(|e| Error::PubKeyCtxError(e, Ctx::name_str()))?),
                             );
+                            keys.reverse();
+                            term.reduce0(Terminal::MultiA(k as usize, keys))?;
                         }
-                        // Last key must be with a CheckSig
-                        match_token!(
-                            tokens,
-                            Tk::CheckSig, Tk::Bytes32(pk) => keys.push(<Ctx::Key>::from_slice(pk)
-                                .map_err(|e| Error::PubKeyCtxError(e, Ctx::name_str()))?),
-                        );
-                        keys.reverse();
-                        term.reduce0(Terminal::MultiA(k as usize, keys))?;
                     },
                 );
             }

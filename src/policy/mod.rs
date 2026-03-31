@@ -164,6 +164,10 @@ where
             Terminal::Multi(k, ref keys) | Terminal::MultiA(k, ref keys) => {
                 Semantic::Threshold(k, keys.iter().map(|k| Semantic::Key(k.clone())).collect())
             }
+            Terminal::PkShrincs(ref pk) => Semantic::Shrincs(pk.to_vec()),
+            Terminal::MultiShrincs(k, ref keys ) => {
+                Semantic::MultiShrincs(k, keys.iter().map(|k| k.clone()).collect())
+            }
             Terminal::Ext(ref _e) => Err(Error::CovError(CovError::CovenantLift))?,
         }
         .normalized();

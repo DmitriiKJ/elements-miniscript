@@ -14,7 +14,7 @@ use std::str::FromStr;
 
 use bitcoin;
 use elements::hashes::{hash160, ripemd160, sha256, Hash, HashEngine};
-use elements::{self, secp256k1_zkp, sighash, EcdsaSighashType, LockTime, Sequence, Sighash};
+use elements::{self, EcdsaSighashType, LockTime, SchnorrSighashType, Sequence, Sighash, secp256k1_zkp, sighash};
 
 use crate::extensions::{CovExtArgs, ParseableExt, TxEnv};
 use crate::miniscript::context::{NoChecks, SigType};
@@ -29,6 +29,30 @@ pub use self::error::Error;
 use self::error::PkEvalErrInner;
 pub use self::stack::{Element, Stack};
 use crate::{elementssig_from_rawsig, CovenantExt, Extension, MiniscriptKey};
+
+extern "C" {
+    pub fn ffi_shrincs_verify(
+        msg_ptr: *const u8,
+        msg_len: usize,
+        sig_ptr: *const u8,
+        sig_len: u32,
+        pk_ptr: *const u8,
+    ) -> bool;
+}
+
+pub fn verify_shrincs_signature(message: &[u8], signature: &[u8], pubkey: &[u8]) -> bool {
+    assert!(message.len() == 32);
+    assert!(pubkey.len() == 32);
+    unsafe {
+        ffi_shrincs_verify(
+            message.as_ptr(),
+            message.len(),
+            signature.as_ptr(),
+            signature.len() as u32,
+            pubkey.as_ptr()
+        )
+    }
+}
 
 /// An iterable Miniscript-structured representation of the spending of a coin
 pub struct Interpreter<'txin, Ext: Extension> {
@@ -45,12 +69,14 @@ pub struct Interpreter<'txin, Ext: Extension> {
 // Ecdsa and Schnorr signatures
 
 /// A type for representing signatures supported as of bitcoin core 22.0
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeySigPair {
     /// A Full public key and corresponding Ecdsa signature
     Ecdsa(bitcoin::PublicKey, ElementsSig),
     /// A x-only key and corresponding Schnorr signature
     Schnorr(bitcoin::key::XOnlyPublicKey, elements::SchnorrSig),
+    /// Shrincs and corresponding signature
+    Shrincs([u8; 32], Vec<u8>)
 }
 
 impl KeySigPair {
@@ -59,6 +85,7 @@ impl KeySigPair {
         match self {
             KeySigPair::Ecdsa(pk, sig) => Some((*pk, *sig)),
             KeySigPair::Schnorr(_, _) => None,
+            KeySigPair::Shrincs(_, _) => None,
         }
     }
 
@@ -67,6 +94,7 @@ impl KeySigPair {
         match self {
             KeySigPair::Ecdsa(_, _) => None,
             KeySigPair::Schnorr(pk, sig) => Some((*pk, *sig)),
+            KeySigPair::Shrincs(_, _) => None,
         }
     }
 }
@@ -312,6 +340,39 @@ where
                     msg.map(|msg| secp.verify_schnorr(&schnorr_sig.sig, &msg, xpk).is_ok());
                 success.unwrap_or(false) // unwrap_or_default checks for errors, while success would have checksig results
             }
+            KeySigPair::Shrincs(key, sig) => {
+                let script_pubkey = self.script_code.as_ref().expect("Legacy have script code");
+                let sighash_array = if self.is_legacy() {
+                    let sighash = cache.legacy_sighash(input_idx, script_pubkey, EcdsaSighashType::from_u32(*sig.last().unwrap() as u32));
+                    *sighash.as_byte_array()
+                } else if self.is_segwit_v0() {
+                    let amt = match get_prevout(prevouts, input_idx) {
+                        Some(txout) => txout.borrow().value,
+                        None => return false,
+                    };
+                    let sighash = cache.segwitv0_sighash(input_idx, script_pubkey, amt, EcdsaSighashType::from_u32(*sig.last().unwrap() as u32));
+                    *sighash.as_byte_array()
+                } else if self.is_taproot_v1_script_spend() {
+                    let tap_script = self.script_code.as_ref().expect(
+                        "Internal Hack: Saving leaf script instead\
+                        of script code for script spend",
+                    );
+                    let leaf_hash =
+                        elements::sighash::ScriptPath::with_defaults(tap_script).leaf_hash();
+                    let sighash = cache.taproot_script_spend_signature_hash(
+                        input_idx,
+                        prevouts,
+                        leaf_hash,
+                        SchnorrSighashType::from_u8(*sig.last().unwrap()).unwrap(),
+                        genesis_hash,
+                    ).unwrap();
+                    *sighash.as_byte_array()
+                } else {
+                    return false;
+                };
+
+                verify_shrincs_signature(&sighash_array, &sig[..sig.len() - 1], key)
+            }
         }
     }
 
@@ -527,6 +588,11 @@ pub enum SatisfiedConstraint<Ext: Extension> {
         keyhash: hash160::Hash,
         /// public key and signature
         key_sig: KeySigPair,
+    },
+    /// 
+    ShrincsPublicKey {
+        pk: [u8; 32],
+        sig: Vec<u8>,
     },
     ///Hashlock and preimage for SHA256
     HashLock {
@@ -1065,6 +1131,140 @@ where
                         }
                     }
                 }
+                Terminal::PkShrincs(ref pk) => {
+                    let top_elem = match self.stack.pop() {
+                        Some(elem) => elem,
+                        None => return Some(Err(Error::UnexpectedStackEnd)),
+                    };
+
+                    let is_empty = match top_elem {
+                        stack::Element::Push(slice) => slice.is_empty(),
+                        stack::Element::Dissatisfied => true,
+                        _ => false,
+                    };
+
+                    if is_empty {
+                        self.stack.push(stack::Element::Dissatisfied);
+                    } else {
+                        let first_part = match top_elem {
+                            stack::Element::Push(slice) => slice,
+                            _ => return Some(Err(Error::UnexpectedStackEnd)),
+                        };
+
+                        if first_part.len() != 1 {
+                            return Some(Err(Error::InvalidShrincsSignature(vec![])));
+                        }
+
+                        let mut sig_parts = vec![];
+
+                        let parts_amount = if first_part[0] == 0xff {
+                            11
+                        } else {
+                            4 + first_part[0]
+                        };
+
+                        for _ in 1..parts_amount {
+                            match self.stack.pop() {
+                                Some(stack::Element::Push(slice)) => sig_parts.push(slice),
+                                Some(stack::Element::Satisfied) => sig_parts.push(&[1]),
+                                _ => return Some(Err(Error::UnexpectedStackEnd)), 
+                            }
+                        }
+
+                        sig_parts.reverse();
+                        let full_sig = sig_parts.concat();
+
+                        let key_sig = KeySigPair::Shrincs(*pk.as_array().unwrap(), full_sig.clone());
+                        let is_valid = (self.verify_sig)(&key_sig);
+
+                        if is_valid {
+                            self.stack.push(stack::Element::Satisfied);
+                            return Some(Ok(SatisfiedConstraint::ShrincsPublicKey {
+                                pk: *pk.as_array().unwrap(),
+                                sig: full_sig,
+                            }));
+                        } else {
+                            return Some(Err(Error::InvalidShrincsSignature(full_sig)));
+                        }
+                    }
+                }
+                Terminal::MultiShrincs(k, ref subs) => {
+                    if node_state.n_evaluated == subs.len() {
+                        if node_state.n_satisfied == k {
+                            self.stack.push(stack::Element::Satisfied);
+                        } else {
+                            self.stack.push(stack::Element::Dissatisfied);
+                        }
+                    }
+                    else {
+                        let top_elem = match self.stack.pop() {
+                            Some(elem) => elem,
+                            None => return Some(Err(Error::UnexpectedStackEnd)),
+                        };
+
+                        let is_empty = match top_elem {
+                            stack::Element::Push(slice) => slice.is_empty(),
+                            stack::Element::Dissatisfied => true,
+                            _ => false,
+                        };
+
+                        if is_empty {
+                            self.push_evaluation_state(
+                                node_state.node,
+                                node_state.n_evaluated + 1,
+                                node_state.n_satisfied,
+                            );
+                        } else {
+                            let first_part = match top_elem {
+                                stack::Element::Push(slice) => slice,
+                                _ => return Some(Err(Error::UnexpectedStackEnd)),
+                            };
+
+                            if first_part.len() != 1 {
+                                return Some(Err(Error::InvalidShrincsSignature(vec![])));
+                            }
+
+                            let mut sig_parts = vec![];
+
+                            let parts_amount = if first_part[0] == 0xff {
+                                11
+                            } else {
+                                4 + first_part[0]
+                            };
+
+                            for _ in 1..parts_amount {
+                                match self.stack.pop() {
+                                    Some(stack::Element::Push(slice)) => sig_parts.push(slice),
+                                    Some(stack::Element::Satisfied) => sig_parts.push(&[1]),
+                                    _ => return Some(Err(Error::UnexpectedStackEnd)), 
+                                }
+                            }
+
+                            sig_parts.reverse();
+                            let full_sig = sig_parts.concat();
+
+                            let key_sig = KeySigPair::Shrincs(*subs[node_state.n_evaluated].as_array().unwrap(), full_sig.clone());
+                            let is_valid = (self.verify_sig)(&key_sig);
+
+                            if is_valid {
+                                self.push_evaluation_state(
+                                    node_state.node,
+                                    node_state.n_evaluated + 1,
+                                    node_state.n_satisfied + 1,
+                                );
+                                
+                                let matched_key = subs[node_state.n_evaluated].clone();
+                                
+                                return Some(Ok(SatisfiedConstraint::ShrincsPublicKey {
+                                    pk: *matched_key.as_array().unwrap(),
+                                    sig: sig_parts.concat(),
+                                }));
+                            } else {
+                                return Some(Err(Error::InvalidShrincsSignature(subs[node_state.n_evaluated].clone()))); 
+                            }
+                        }
+                    }
+                }
                 //All other match patterns should not be reached in any valid
                 //type checked Miniscript
                 _ => return Some(Err(Error::CouldNotEvaluate)),
@@ -1121,6 +1321,9 @@ where
                     KeySigPair::Ecdsa(pk, sig) => (pk, sig.0),
                     KeySigPair::Schnorr(_, _) => {
                         unreachable!("Internal error: Legacy cov check in schnorr sigs")
+                    }
+                    KeySigPair::Shrincs(_, _) => {
+                        unreachable!("Internal error: Legacy cov check in shrincs sigs")
                     }
                 };
                 // Creating a context is no-longer expensive
@@ -1192,15 +1395,20 @@ fn verify_sersig<'txin>(
 #[cfg(test)]
 mod tests {
 
-    use bitcoin;
+    use std::collections::HashMap;
+
+    use bitcoin::{self, XOnlyPublicKey};
     use bitcoin::hashes::{hash160, ripemd160, sha256, Hash};
+    use elements::taproot::{LeafVersion, TaprootBuilder};
+    use elements::{BlockHash, Script, TxOut};
     use elements::secp256k1_zkp::{self, Secp256k1};
+    type Tapscript = Miniscript<XOnlyPublicKey, Tap, NoExt>;
 
     use super::inner::ToNoChecks;
     use super::*;
     use crate::miniscript::analyzable::ExtParams;
     use crate::miniscript::context::NoChecks;
-    use crate::{ElementsSig, Miniscript, NoExt, ToPublicKey};
+    use crate::{ElementsSig, Miniscript, NoExt, Tap, ToPublicKey};
 
     fn setup_keys_sigs(
         n: usize,
@@ -1278,6 +1486,7 @@ mod tests {
             KeySigPair::Schnorr(xpk, schnorr_sig) => secp_ref
                 .verify_schnorr(&schnorr_sig.sig, &sighash, xpk)
                 .is_ok(),
+            KeySigPair::Shrincs(_, _) => true,
         };
 
         fn from_stack<'txin, 'elem>(
@@ -1756,5 +1965,89 @@ mod tests {
         let elem: Miniscript<bitcoin::key::XOnlyPublicKey, NoChecks> =
             Miniscript::from_str_ext(ms, &ExtParams::allow_all()).unwrap();
         elem.to_no_checks_ms()
+    }
+
+    #[test]
+    fn test_interpreter_shrincs() {
+        let key_a = "c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af392";
+        let key_b = "fe274289268819e7eb1f03c1c09865466832c44b739a8df2425093c6065f1db5";
+
+        let mut sig = vec![
+            hex::decode("17d52f7dd2cef84a9d3cc974be920424").unwrap(),
+            hex::decode("8b968f75e172bb5dfd7ded78a2e008d20557219de36f7488125c64c840ee01b3").unwrap(),
+            hex::decode("aba2347b6f0e9fb231518b1fc83c52abefd874b16bc2c83383c28ad8b17091b3e9126e72d61053d75137b6bf47abc7e4cbecf631683ced204d1e40ef8749a70788b47f834c52eda75aab4ad8fde0e305f9345c4166a5e504f8ace83b3d85afa7e09a1bb9084bcb8e6cfdfd5e0e7da28de9f5efb28f87bbe6e2defa20a522a2476eb30ac161139dd1455254e36bde89c3ac9d03a1f9da2859b49d3e87982a041b83281ebda88a4c89379967e13a03f04e72acf143ce0d1b5230983105211777caa1ded18a8af356d9f3bac536400bc1bf548a8e959d6e832483c0677054eb761376cea694ca7e8f3ca446427f31f463288037c65a01fe00ad9946a34d808789884de789e5ffd514c22398700eb3d92fb744f7b0013bca3aaf9300c538ab2b0aa9fab9d12e0008065f92bbf36a3d79d2a9a26588d2db3793e9ae6c4a135aa2280f9b0f2d2fe4bef8a23a794e5bc7ee708db551ad0f804bafc85fb644b4c6af14971bd817f9fc038fc98e0f2742df7da000").unwrap(),
+            hex::decode("87aae7bd2194f9c388d0e6b636ba991e2bf9e580cce5895a0f1fdfeae63e3e455500ea2d5635b8b3a8e915a0701e2ed27275026f78bfcf1dbfbd2f5799dbcd6ba302b2499c67bd14e519f6ef426fecc16a8a77355d098259e7e2bd80d95921767dcc92c773e5957ebb9ca86c871e18464b73475a2a14bfd671483b3ba5c3c95d25fe37d869a95031d54d193cebfdf56d57bf9ac75dfb930e156c7e276d8173501d29ec67b290b15cb27d345178b30a05f1ea4a3472fb93c6f9b641f77b7f2214999e389d1b284870b836b15f07fe17532fa21c024b8bbb6277c5c8c7fba3a1a8a1d0923b2af01676c5dcc7121dd7b4ec847c26f6cf606857cf06eb74e8ca5d41b3154e06f8c53b04829b98620a02925ecc5481104ccc8bd8f8c0dc2e01cfb2133e0a9a08dbd9732f382808bec341d54a20aafa57d50a1009211b73bb9689f64054b0b71c71f23039b13f6e46d78bcaf8c14673ee9440f8f397c64078b83e2757a846be2e269b260d03aa601f6d360867").unwrap(),
+            hex::decode("b48bef261888f32b4e43b8fc6063cfd754de7d4e0a777beddf2ccf47c8699a1635e60f823d8cbcb9c2fccf0fc2b5965323be87ec1b2321e85269b10e21a95a1618f4c167c477201524e2393078a064865bde4aa4eb6869eb4f5eb6259f4c8f963031c8e193c6685c7571e8560cc86e6f33a17ba78d7f2c899792d8875d00040eba7fd6f46e5fa63cdf72ae784e074ab620ad7581c3db6cea3525978c19c69d58e143442645ecaf18d731d20bbc674b0d857d9350d11ed2ae3d782aaa4e1e2375965d80b5137902332b65128fe467ca67f247d9e0ce7a4e360bd76c73f678a7b8817b50f42d31751a7cc750a278e92844ab6f5d678471ac473b414ea01b046d6ae1574160fd8357a8856612d9929bb8e0e0afe846f299c8d51c77ab87d1155e4001fbb756e9d5b767ff1976af931984b55c13b75100c91214b040a0afa6c29d3c5f0bfdd80ac2529eabd8ff8e4fe4f090975e3d68eac16269c9d3f32a94b4cc4cad93446ff49653df53ac3eeafac28eee").unwrap(),
+            hex::decode("beb33896a21f38dde15ffa398044e7597b6c42688e53dc89e50246061d6c1323287ebe71b243bae635c77518ed8acf24fe6388f6030665400e0154471a98f7179c94f671c3e306a206a54e4a2db505439b9fa4cfe982ce25e64e3b7eadf06d4632e4d6de48171b16a6a6b666d1d3cccbde57469d691d28135a5db29b73635bc6695864ea1729e3115d6763342f91891f68d1b3028afa51672d49c19209cf40cb48a739cc5216b969a7263050c9a2bdf87613f3c3fcf0a10b439ef2ea5bbfe7899ceb497b89b9adc7bc87962dde86c944c042785ce725476874520a853e659c8667c29563bbd553f6e3b09c921555a67029dd05574ac23fa4c247fa56f5b1556424a44f6648e31fbc0a0b2a7eed95b20b4018ace35101ce93fc56e717d9b0fdeee6c56081a2a0d87ac9ee59a05247107fd8e7b05178a09aa5e3e97546a854a70dd5b522527ae4466018b0d9011245351c44be49c17f136dd9f023458174914fd561dd8089a7479dd5a39b5f5bdc40e74d").unwrap(),
+            hex::decode("66e13a86c81e10c4abb0ca4c44168471644f08188161641ee45ae7a2dd0d91b85f7808b5eb3340342a6e5fb44c0954f6c9814c95f202470202f193387d9b4706d0c3e693810e45175d224ff353657b0ea8cf70d30c8d36d79497d0e3505e748431f6cdaf57e7a1a63d1b3d12b2913083659c0022bb20551c620bf0f81566c661f913c1e3c1765b20e42ea38270d2a8ec0bea55c4a9319e986672b03f5b113d35d7a0a205b2b7f5ae3782cbfca6fe2265329fbb9b2d3e38b257b3a4a8d906d0ada7e407ff6ea6657f2c00afb0dc76a84a34442698f0ae74f4f3cc59aaee3e77caf2e3b3e96b9c22c2168175d3c445adeafbeb11ed34afcf65623fea10e8e4bc33c44ede042631aa288cc402f5011fd16cf9bb4412cce2f9164baa2fc7bf527519d17cf22a47bd090e9558d0bcb5b1ece0a544cc8efea91e323b9db422060472b0f31d0c9b4352c94da5de9a285ef9441ca0f7c62003db49656636f1e1215bcdd5e96b12749243d7eae5d70f892ffe8274").unwrap(),
+            hex::decode("abd9b61995aa62b09df36cc40e1ba66147b4b7c7cb77822ee2fd686261a6496f0000013ba65f0b32a01a7ba3e039e48ed58575c8116ba5250c0412a44f550d368ef8a5e18fc3f3b5dfc20abeb5f29df438bf7681bf89a9d271d61001cf8c5f2da58c02f483df3f636f3f4e9e4677a2885161137335f3fbf90e489d449f8acc9f094afaa15a0ab4201cbd96aba4047d96d55ac6d798d731e0569eb781f558a0799199c21bd12260fb3bc637ad7660d7f389488fc9b56655d7e7ff18f2d60ecc8055a26097d442e1ebe3ffcf3185605374ededc30316459b24b35f1962707314792c06023cc6bba37f162f530eab5e7eb3f0aae4bfc3b63d8ebd859f09de6c3bf7cc0c5879205f310fccd1b2c6d0107fda53db09137a59edd28ec7ae29684953482b36ee6ff6c709aede5a12cbdf97656856e141e0e4f6f100db7b0865c816b21c1e6e997d605fa4e6effd9f3e35c8a71dd31af114e7f596dbcadf0775f62160c7326255ac312f670f9379e5119e4515f88975d2de9fbb71c248139b2f78e4f42296fc45ab9780cc02b1605385f38e7c4ad60c7d71f3c91eac6480f464fa31ca09eee89371be7022cb7d16aabcf1eb1e24c4ca17778893f70a5710c4caf664098ac399c64a9a4c733fd8983535712ab74136da7bee3daf032d0bac49fd4eeda37da8f77e2b").unwrap(),
+            hex::decode("d51c36fcb91dd3b145e0f3fd71dae93c429c43c65ec54a3f7763d164ed3f7466000002cd8ae5d060c533b4a2e7c2921894ac3dcd1bdeef6d5c2a60d1e8269d39c9745362bc235842b4d335e04b7f806f6f65e28c7a9cd933f3fba3b9feb8cb1fb73b6020a69e5c9f4436103404eab36fc8ec15abb3ffb0413387ff70d6d67efd2ad6e47cf379860b34b36d76e2f0e0b7d3a529a887646f605850f51b4e12fc4977dce329240daa4886de827593eb8c1ba6827cfd77ecf231ea42688a6135f5b40c08fa0e2cc4db00854d8c95742591cf75a22e272533f7ae8f87756768aeb8ff89d4c73114ac1b3f2e7d6820cb2deb5b607a9f5e100f7927d7a069bc36693679cff52b0aaeb8ad3919a859d73dcf724cd13c83226bcbe92c13063c256d853eb1da47ce28a3887264277a32e95289640e1545b7495104d677e0b2428d8cf6a68a7df3abe6d11941f0c22dcaeff41825ba4edcfa930ba4de63246c9d95fd0852245040920793fa62f926625b751bc1850e12f722bf66e0735990b12a1a76bf91e1ffe28457b36d3c168b6eb96a7b6a9001f4057888272e8e2a3b7fe9a51b4e5be26c655a04745f0de3514eaea13804108cb79600edb6cae670765b609a928be12e9818660897c61378b1fde106ff430147543d9bb4c60c093e8d363139d98287debf241fbc").unwrap(),
+        ];
+
+        let ms_str = format!("or_d(pk_shr({}),pk_shr({}))", key_a, key_b);
+        let ms = Tapscript::from_str(&ms_str).unwrap();
+
+        let key_b_bytes = hex::decode(key_b).unwrap();
+        sig.push(vec![2]);
+        sig.push(vec![0xff]);
+        let mut signatures = HashMap::new();
+        signatures.insert(key_b_bytes, sig);
+
+        let witness = ms.satisfy(signatures).expect("Failed to satisfy");
+
+        let secp = Secp256k1::verification_only();
+        let leaf = ms.encode();
+        let builder = TaprootBuilder::new().add_leaf(0, leaf.clone()).unwrap();
+        let internal_key = XOnlyPublicKey::from_str("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0").unwrap();
+        let spend_info = builder.finalize(&secp, internal_key).unwrap();
+        let empty_script_sig = Script::new();
+        let spk = elements::Script::new_v1_p2tr(&secp, internal_key, spend_info.merkle_root());
+        let control_block = spend_info.control_block(&(leaf.clone(), LeafVersion::from_u8(0xc4).unwrap()))
+            .expect("Failed to create control block");
+
+        let mut taproot_witness = witness.clone();
+        taproot_witness.push(leaf.into_bytes()); 
+        taproot_witness.push(control_block.serialize());
+
+        // hash: 52a6a2f1bc8acb6372fc7fe144ae04cd48594ae5f45aa11a5f5cd0ffecc68e7b
+        let tx = elements::Transaction {
+            version: 2,
+            lock_time: elements::LockTime::ZERO,
+            input: vec![elements::TxIn::default()],
+            output: vec![],
+        };
+
+        let dummy_txout = TxOut {
+            asset: elements::confidential::Asset::default(), 
+            value: elements::confidential::Value::default(),
+            nonce: elements::confidential::Nonce::default(),
+            script_pubkey: spk.clone(),
+            witness: elements::TxOutWitness::default()
+        };
+
+        let spent_utxos: Vec<elements::TxOut> = vec![dummy_txout];
+        let txenv = TxEnv::new(&tx, &spent_utxos, 0).unwrap();
+
+        let interpreter = Interpreter::from_txdata(
+            &spk,
+            &empty_script_sig,
+            &taproot_witness,
+            Sequence::MAX,
+            LockTime::ZERO,
+        ).expect("Failed to initialize interpreter");
+
+        let mut satisfied_keys = Vec::new();
+        
+        for constraint_result in interpreter.iter(&secp, &txenv, BlockHash::all_zeros()) {
+            let constraint = constraint_result.expect("Interpreter hit a script error");
+            
+            if let SatisfiedConstraint::ShrincsPublicKey { pk, sig } = constraint {
+                satisfied_keys.push(pk);
+                assert_eq!(sig.len(), 2857);
+            }
+        }
+
+        assert_eq!(satisfied_keys.len(), 1);
+        assert_eq!(hex::encode(&satisfied_keys[0]), key_b);
     }
 }

@@ -41,6 +41,8 @@ pub enum Policy<Pk: MiniscriptKey> {
     Hash160(Pk::Hash160),
     /// A set of descriptors, satisfactions must be provided for `k` of them
     Threshold(usize, Vec<Policy<Pk>>),
+    Shrincs(Vec<u8>),
+    MultiShrincs(usize, Vec<Vec<u8>>),
 }
 
 impl<Pk> Policy<Pk>
@@ -130,6 +132,10 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
                 let new_subs: Result<Vec<Policy<Q>>, _> =
                     subs.iter().map(|sub| sub._translate_pk(t)).collect();
                 new_subs.map(|ok| Policy::Threshold(k, ok))
+            }
+            Policy::Shrincs(ref pk) => Ok(Policy::Shrincs(pk.clone())),
+            Policy::MultiShrincs(k, ref keys) => {
+                Ok(Policy::MultiShrincs(k, keys.clone()))
             }
         }
     }
@@ -245,7 +251,19 @@ impl<Pk: MiniscriptKey> fmt::Debug for Policy<Pk> {
                     }
                 }
                 f.write_str(")")
-            }
+            },
+            Policy::Shrincs(ref pk) => write!(f, "pk_shr({})", hex::encode(pk)),
+            Policy::MultiShrincs(k, ref subs) => {
+                write!(f, "multi_shr({},", k)?;
+                for (i, sub) in subs.iter().enumerate() {
+                    if i == 0 {
+                        write!(f, "{}", hex::encode(sub))?;
+                    } else {
+                        write!(f, ",{}", hex::encode(sub))?;
+                    }
+                }
+                f.write_str(")")
+            },
         }
     }
 }
@@ -278,7 +296,19 @@ impl<Pk: MiniscriptKey> fmt::Display for Policy<Pk> {
                     }
                 }
                 f.write_str(")")
-            }
+            },
+            Policy::Shrincs(ref pk) => write!(f, "pk_shr({})", hex::encode(pk)),
+            Policy::MultiShrincs(k, ref subs) => {
+                write!(f, "multi_shr({},", k)?;
+                for (i, sub) in subs.iter().enumerate() {
+                    if i == 0 {
+                        write!(f, "{}", hex::encode(sub))?;
+                    } else {
+                        write!(f, ",{}", hex::encode(sub))?;
+                    }
+                }
+                f.write_str(")")
+            },
         }
     }
 }
@@ -454,7 +484,9 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
             | Policy::Sha256(..)
             | Policy::Hash256(..)
             | Policy::Ripemd160(..)
-            | Policy::Hash160(..) => vec![],
+            | Policy::Hash160(..)
+            | Policy::Shrincs(..)
+            | Policy::MultiShrincs(..) => vec![],
             Policy::After(..) => vec![],
             Policy::Older(t) => vec![t.to_consensus_u32()],
             Policy::Threshold(_, ref subs) => subs.iter().fold(vec![], |mut acc, x| {
@@ -482,7 +514,9 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
             | Policy::Sha256(..)
             | Policy::Hash256(..)
             | Policy::Ripemd160(..)
-            | Policy::Hash160(..) => vec![],
+            | Policy::Hash160(..)
+            | Policy::Shrincs(..)
+            | Policy::MultiShrincs(..) => vec![],
             Policy::Older(..) => vec![],
             Policy::After(t) => vec![t.to_u32()],
             Policy::Threshold(_, ref subs) => subs.iter().fold(vec![], |mut acc, x| {
@@ -555,7 +589,8 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
     pub fn n_keys(&self) -> usize {
         match *self {
             Policy::Unsatisfiable | Policy::Trivial => 0,
-            Policy::Key(..) => 1,
+            Policy::Key(..)
+            | Policy::Shrincs(..) => 1,
             Policy::After(..)
             | Policy::Older(..)
             | Policy::Sha256(..)
@@ -563,6 +598,7 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
             | Policy::Ripemd160(..)
             | Policy::Hash160(..) => 0,
             Policy::Threshold(_, ref subs) => subs.iter().map(|sub| sub.n_keys()).sum::<usize>(),
+            Policy::MultiShrincs(_, ref keys) => keys.len(),
         }
     }
 
@@ -573,7 +609,8 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
         match *self {
             Policy::Unsatisfiable => None,
             Policy::Trivial => Some(0),
-            Policy::Key(..) => Some(1),
+            Policy::Key(..)
+            | Policy::Shrincs(..) => Some(1),
             Policy::After(..)
             | Policy::Older(..)
             | Policy::Sha256(..)
@@ -590,7 +627,8 @@ impl<Pk: MiniscriptKey> Policy<Pk> {
                     sublens.sort_unstable();
                     Some(sublens[0..k].iter().cloned().sum::<usize>())
                 }
-            }
+            },
+            Policy::MultiShrincs(_, ref keys) => Some(keys.len()),
         }
     }
 }

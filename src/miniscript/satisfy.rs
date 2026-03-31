@@ -25,6 +25,8 @@ use crate::{Miniscript, MiniscriptKey, ScriptContext, Terminal, ToPublicKey};
 
 /// Type alias for a signature/hashtype pair
 pub type ElementsSig = (secp256k1_zkp::ecdsa::Signature, elements::EcdsaSighashType);
+/// Type alias for a shrincs signature/hashtype pair
+pub type ShrincsSig = Vec<Vec<u8>>;
 /// Type alias for 32 byte Preimage.
 pub type Preimage32 = [u8; 32];
 
@@ -52,6 +54,11 @@ pub fn elementssig_from_rawsig(rawsig: &[u8]) -> Result<ElementsSig, crate::inte
 pub trait Satisfier<Pk: MiniscriptKey + ToPublicKey> {
     /// Given a public key, look up an ECDSA signature with that key
     fn lookup_ecdsa_sig(&self, _: &Pk) -> Option<ElementsSig> {
+        None
+    }
+
+    /// Given a public key, look up an SHRINCS signature with that key
+    fn lookup_shrincs_sig(&self, _: &Vec<u8>) -> Option<ShrincsSig> {
         None
     }
 
@@ -266,6 +273,12 @@ impl<Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk> for HashMap<Pk, ElementsSig>
     }
 }
 
+impl<Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk> for std::collections::HashMap<Vec<u8>, ShrincsSig> {
+    fn lookup_shrincs_sig(&self, key: &Vec<u8>) -> Option<ShrincsSig> {
+        self.get(key).cloned()
+    }
+}
+
 impl<Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk>
     for HashMap<(Pk, TapLeafHash), elements::SchnorrSig>
 {
@@ -348,6 +361,10 @@ impl<Pk: MiniscriptKey + ToPublicKey, S: Satisfier<Pk>> Satisfier<Pk> for &'_ S 
         pkh: &hash160::Hash,
     ) -> Option<(bitcoin::PublicKey, ElementsSig)> {
         (**self).lookup_raw_pkh_ecdsa_sig(pkh)
+    }
+
+    fn lookup_shrincs_sig(&self, pk: &Vec<u8>) -> Option<ShrincsSig> {
+        (**self).lookup_shrincs_sig(pk)
     }
 
     fn lookup_tap_key_spend_sig(&self) -> Option<elements::SchnorrSig> {
@@ -467,6 +484,10 @@ impl<Pk: MiniscriptKey + ToPublicKey, S: Satisfier<Pk>> Satisfier<Pk> for &'_ mu
 
     fn lookup_tap_leaf_script_sig(&self, p: &Pk, h: &TapLeafHash) -> Option<elements::SchnorrSig> {
         (**self).lookup_tap_leaf_script_sig(p, h)
+    }
+
+    fn lookup_shrincs_sig(&self, pk: &Vec<u8>) -> Option<ShrincsSig> {
+        (**self).lookup_shrincs_sig(pk)
     }
 
     fn lookup_tap_key_spend_sig(&self) -> Option<elements::SchnorrSig> {
@@ -606,6 +627,16 @@ macro_rules! impl_tuple_satisfier {
                 let &($(ref $ty,)*) = self;
                 $(
                     if let Some(result) = $ty.lookup_ecdsa_sig(key) {
+                        return Some(result);
+                    }
+                )*
+                None
+            }
+
+            fn lookup_shrincs_sig(&self, pk: &Vec<u8>) -> Option<ShrincsSig> {
+                let &($(ref $ty,)*) = self;
+                $(
+                    if let Some(result) = $ty.lookup_shrincs_sig(pk) {
                         return Some(result);
                     }
                 )*
@@ -1704,6 +1735,54 @@ impl Satisfaction {
                     }
                 }
             }
+            Terminal::PkShrincs(ref pk) => Satisfaction {
+                stack: match stfr.lookup_shrincs_sig(pk) {
+                    Some(sig) => Witness::Stack(sig),
+                    None => Witness::Impossible,
+                },
+                has_sig: true,
+            },
+            Terminal::MultiShrincs(k, ref keys) => {
+                let mut sig_count = 0;
+                let mut sigs = vec![vec![vec![]]; keys.len()];
+
+                for (i, pk) in keys.iter().rev().enumerate() {
+
+                    let wit = match stfr.lookup_shrincs_sig(pk) {
+                        Some(sig) => Witness::Stack(sig),
+                        None => Witness::Impossible,
+                    };
+
+                    match wit {
+                        Witness::Stack(sig) => {
+                            sigs[i] = sig;
+                            sig_count += 1;
+
+                            if sig_count == k {
+                                break;
+                            }
+                        }
+                        Witness::Impossible => {}
+                        Witness::Unavailable => unreachable!(
+                            "Signature satisfaction without witness must be impossible"
+                        ),
+                    }
+                }
+
+                if sig_count < k {
+                    Satisfaction {
+                        stack: Witness::Impossible,
+                        has_sig: false,
+                    }
+                } else {
+                    Satisfaction {
+                        stack: sigs.into_iter().fold(Witness::empty(), |acc, sig| {
+                            Witness::combine(acc, Witness::Stack(sig))
+                        }),
+                        has_sig: true,
+                    }
+                }
+            }
             Terminal::Ext(ref e) => e.satisfy(stfr),
         }
     }
@@ -1886,6 +1965,14 @@ impl Satisfaction {
                 has_sig: false,
             },
             Terminal::MultiA(_, ref pks) => Satisfaction {
+                stack: Witness::Stack(vec![vec![]; pks.len()]),
+                has_sig: false,
+            },
+            Terminal::PkShrincs(..) => Satisfaction {
+                stack: Witness::push_0(),
+                has_sig: false,
+            },
+            Terminal::MultiShrincs(_, ref pks) => Satisfaction { 
                 stack: Witness::Stack(vec![vec![]; pks.len()]),
                 has_sig: false,
             },

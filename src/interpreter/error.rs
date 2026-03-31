@@ -51,6 +51,8 @@ pub enum Error {
     InvalidEcdsaSignature(bitcoin::PublicKey),
     /// Signature failed to verify
     InvalidSchnorrSignature(bitcoin::key::XOnlyPublicKey),
+    /// Shrincs signature failed to verify
+    InvalidShrincsSignature(Vec<u8>),
     /// Last byte of this signature isn't a standard sighash type
     NonStandardSighash(Vec<u8>),
     /// Miniscript error
@@ -161,6 +163,7 @@ impl fmt::Display for Error {
             ),
             Error::InvalidEcdsaSignature(pk) => write!(f, "bad ecdsa signature with pk {}", pk),
             Error::InvalidSchnorrSignature(pk) => write!(f, "bad schnorr signature with pk {}", pk),
+            Error::InvalidShrincsSignature(ref pk) => write!(f, "bad shrincs signature with pk {}", hex::encode(pk)),
             Error::NonStandardSighash(ref sig) => write!(
                 f,
                 "Non standard sighash type for signature '{}'",
@@ -233,6 +236,7 @@ impl error::Error for Error {
             | InsufficientSignaturesMultiSig
             | InvalidEcdsaSignature(_)
             | InvalidSchnorrSignature(_)
+            | InvalidShrincsSignature(_)
             | InvalidSchnorrSighashType(_)
             | NonStandardSighash(_)
             | MissingExtraZeroMultiSig
