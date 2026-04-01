@@ -1152,7 +1152,7 @@ where
                         };
 
                         if first_part.len() != 1 {
-                            return Some(Err(Error::InvalidShrincsSignature(vec![])));
+                            return Some(Err(Error::InvalidShrincsSignature(pk.clone())));
                         }
 
                         let mut sig_parts = vec![];
@@ -1184,7 +1184,7 @@ where
                                 sig: full_sig,
                             }));
                         } else {
-                            return Some(Err(Error::InvalidShrincsSignature(full_sig)));
+                            return Some(Err(Error::InvalidShrincsSignature(pk.clone())));
                         }
                     }
                 }
@@ -1221,7 +1221,7 @@ where
                             };
 
                             if first_part.len() != 1 {
-                                return Some(Err(Error::InvalidShrincsSignature(vec![])));
+                                return Some(Err(Error::InvalidShrincsSignature(subs[node_state.n_evaluated].clone())));
                             }
 
                             let mut sig_parts = vec![];
@@ -2049,5 +2049,114 @@ mod tests {
 
         assert_eq!(satisfied_keys.len(), 1);
         assert_eq!(hex::encode(&satisfied_keys[0]), key_b);
+    }
+
+    #[test]
+    fn test_interpreter_multishrincs() {
+        let key_a = "c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af392";
+        let key_b = "fe274289268819e7eb1f03c1c09865466832c44b739a8df2425093c6065f1db5";
+        let key_c = "17b08d04745dc8100b032b1aa1923f3c479c1f0c219638814060f3a82255b3fd";
+
+        let mut sig_b = vec![
+            hex::decode("3be82185d69c2d35279b2ed5b4d40973").unwrap(),
+            hex::decode("2c8290ac0d6ec884de4ca4ccb8520806ca764568897e0474b345ba8dbef2d679000002cb408fdcf7def45fb65d306ee91cfd455c944517ba04f2847569f28264517422b28df7d0371bddbb34a031d07284b5f6eb9e6e45a7b95f06c7c9797ca41c71abfd1088ff0c0d0a7f54c0f72c6f96fab11061f3a5e995412ec5d61080b568912131fb3c0bbf852bee1b8fe4e71e82421149cb348729e7d40ebc03ce7dc4977bea38f9d61c8608bfbd91d2af9ad9e461f0aacd780e936089a4d956503150bec9546cdcea76ab46d508f6c90b648a4cc999be11702c64be0f20d73fac88fb6cf45a6a667231d057cfdcfdb790265a3034a7d4f9bb9eca743958395ff997bb07808f814ca0525192adedf5f184b195caff044182ebafa297edbd81f8241ac3e3fdb3c6").unwrap(),
+            hex::decode("95422d32956eebce05018ea8d7a755c6").unwrap(),
+            hex::decode("77daa1bb784d5860d249e285b862df3d").unwrap(),
+            hex::decode("fa2d38bb33e228ec88e8fbfa6b60ffec").unwrap(),
+            hex::decode("075a32a44d44b5edec757729e75832fb").unwrap(),
+            hex::decode("25906fa984c15199c5e07d01d8ae54a0").unwrap(),
+        ];
+
+        let mut sig_c = vec![
+            hex::decode("54b4784bb4ce8cb240ff6a318db1e652").unwrap(),
+            hex::decode("f6ed0827fedaad9620a4bb58c5942fe9f682f69f902bfd4f25a7ecfda9af762a000003634f438701f28ec7a4913b2a4f29ad008ad7d76c5615c4e67915f1c3a965fe0589b863352b53832aeb8c8522311ba23c5458ca757d5bd879e2741e22d1ea8707a7d721a435ea8d87cbefb18079141fc4ed5b70ebc7e8729f05f3a61b04d48c84ddd844ebb7c7a62782815a8904c2289c8230f3451f1682a0b76d541c8bbdd1ffce39ced07a805015087e732cd717d4f1b8726f082c23e6eb457193b4b7f2e1a6eb81c8ea476c7843bc355d69a4a9a0f001f90a84f494a77b39b150d0eb7a7fb5aedf0341a8496753b7c5a783b94f7515e486a109b80e1fa60b2467fe4b3fc66022699c04c60e37c872871d667422b8fdad96b3e452129d24e8302ea0d37a8be535").unwrap(),
+            hex::decode("5998e038ebe01e766386c88e23dd8cea").unwrap(),
+            hex::decode("598cf94ead78290a4186c170429dd785").unwrap(),
+            hex::decode("24e54b3a314e151c55adc46348183b3c").unwrap(),
+            hex::decode("c4abd715fd1e3a5616f40d4e7d02d873").unwrap(),
+            hex::decode("476d9a1dcea85c6c5155987887c7ff1c").unwrap(),
+            hex::decode("5aaaa2787726f21cda85d52c57d5f18e").unwrap(),
+            hex::decode("a693fed1f6d772450db85c9f8383f50c").unwrap(),
+        ];
+
+        let ms_str = format!("multi_shr(2,{},{},{})", key_a, key_b, key_c);
+        let ms = Tapscript::from_str(&ms_str).unwrap();
+
+        // sighash: 2080d926e0ca91f40344e60ac0dcfe356295f772cb4cdc4173a7f49c100c345e
+        let key_b_bytes = hex::decode(key_b).unwrap();
+        sig_b.push(vec![2]);
+        sig_b.push(vec![5]);
+
+        // sighash: 9a4eab98eb73ffd63b787e3f9a70fe4a66b1131c289ccfb622d6c0000d6dc63c
+        let key_c_bytes = hex::decode(key_c).unwrap();
+        sig_c.push(vec![1]);
+        sig_c.push(vec![7]);
+
+        let mut signatures = HashMap::new();
+        signatures.insert(key_b_bytes, sig_b);
+        signatures.insert(key_c_bytes, sig_c);
+
+        let witness = ms.satisfy(signatures).expect("Failed to satisfy");
+
+        let secp = Secp256k1::verification_only();
+        let leaf = ms.encode();
+        let builder = TaprootBuilder::new().add_leaf(0, leaf.clone()).unwrap();
+        let internal_key = XOnlyPublicKey::from_str("50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0").unwrap();
+        let spend_info = builder.finalize(&secp, internal_key).unwrap();
+        let empty_script_sig = Script::new();
+        let spk = elements::Script::new_v1_p2tr(&secp, internal_key, spend_info.merkle_root());
+        let control_block = spend_info.control_block(&(leaf.clone(), LeafVersion::from_u8(0xc4).unwrap()))
+            .expect("Failed to create control block");
+
+        let mut taproot_witness = witness.clone();
+        taproot_witness.push(leaf.into_bytes()); 
+        taproot_witness.push(control_block.serialize());
+
+        // hash: 52a6a2f1bc8acb6372fc7fe144ae04cd48594ae5f45aa11a5f5cd0ffecc68e7b
+        let tx = elements::Transaction {
+            version: 2,
+            lock_time: elements::LockTime::ZERO,
+            input: vec![elements::TxIn::default()],
+            output: vec![],
+        };
+
+        let dummy_txout = TxOut {
+            asset: elements::confidential::Asset::default(), 
+            value: elements::confidential::Value::default(),
+            nonce: elements::confidential::Nonce::default(),
+            script_pubkey: spk.clone(),
+            witness: elements::TxOutWitness::default()
+        };
+
+        let spent_utxos: Vec<elements::TxOut> = vec![dummy_txout];
+        let txenv = TxEnv::new(&tx, &spent_utxos, 0).unwrap();
+
+        let interpreter = Interpreter::from_txdata(
+            &spk,
+            &empty_script_sig,
+            &taproot_witness,
+            Sequence::MAX,
+            LockTime::ZERO,
+        ).expect("Failed to initialize interpreter");
+
+        let mut satisfied_keys = Vec::new();
+        
+        for constraint_result in interpreter.iter(&secp, &txenv, BlockHash::all_zeros()) {
+            let constraint = constraint_result.expect("Interpreter hit a script error");
+            
+            if let SatisfiedConstraint::ShrincsPublicKey { pk, sig } = constraint {
+                satisfied_keys.push(pk);
+
+                if satisfied_keys.len() == 1 {
+                    assert_eq!(sig.len(), 389);
+                } else {
+                    assert_eq!(sig.len(), 421);   
+                }
+            }
+        }
+
+        assert_eq!(satisfied_keys.len(), 2);
+        assert_eq!(hex::encode(&satisfied_keys[0]), key_b);
+        assert_eq!(hex::encode(&satisfied_keys[1]), key_c);
     }
 }
