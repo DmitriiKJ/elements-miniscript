@@ -163,7 +163,9 @@ impl fmt::Display for Error {
             ),
             Error::InvalidEcdsaSignature(pk) => write!(f, "bad ecdsa signature with pk {}", pk),
             Error::InvalidSchnorrSignature(pk) => write!(f, "bad schnorr signature with pk {}", pk),
-            Error::InvalidShrincsSignature(ref pk) => write!(f, "bad shrincs signature with pk {}", hex::encode(pk)),
+            Error::InvalidShrincsSignature(ref pk) => {
+                write!(f, "bad shrincs signature with pk {}", hex::encode(pk))
+            }
             Error::NonStandardSighash(ref sig) => write!(
                 f,
                 "Non standard sighash type for signature '{}'",

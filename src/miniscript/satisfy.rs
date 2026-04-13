@@ -273,7 +273,9 @@ impl<Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk> for HashMap<Pk, ElementsSig>
     }
 }
 
-impl<Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk> for std::collections::HashMap<Vec<u8>, ShrincsSig> {
+impl<Pk: MiniscriptKey + ToPublicKey> Satisfier<Pk>
+    for std::collections::HashMap<Vec<u8>, ShrincsSig>
+{
     fn lookup_shrincs_sig(&self, key: &Vec<u8>) -> Option<ShrincsSig> {
         self.get(key).cloned()
     }
@@ -1747,7 +1749,6 @@ impl Satisfaction {
                 let mut sigs = vec![vec![vec![]]; keys.len()];
 
                 for (i, pk) in keys.iter().rev().enumerate() {
-
                     let wit = match stfr.lookup_shrincs_sig(pk) {
                         Some(sig) => Witness::Stack(sig),
                         None => Witness::Impossible,
@@ -1972,7 +1973,7 @@ impl Satisfaction {
                 stack: Witness::push_0(),
                 has_sig: false,
             },
-            Terminal::MultiShrincs(_, ref pks) => Satisfaction { 
+            Terminal::MultiShrincs(_, ref pks) => Satisfaction {
                 stack: Witness::Stack(vec![vec![]; pks.len()]),
                 has_sig: false,
             },

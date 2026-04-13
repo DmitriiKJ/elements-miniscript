@@ -275,14 +275,14 @@ impl Property for ExtData {
             has_free_verify: false,
             ops: OpLimits::new(1, Some(0), Some(0)),
 
-            stack_elem_count_sat: Some(162), // if state = 158/159 in a statefel signature
+            stack_elem_count_sat: Some(145), // if state = 141 OR 142 in a statefel signature
             stack_elem_count_dissat: Some(1),
 
-            max_sat_size: Some((3002, 3002)), // max stateful size
+            max_sat_size: Some((2713, 2713)), // max stateful size
             max_dissat_size: Some((1, 1)),
             timelock_info: TimelockInfo::default(),
             exec_stack_elem_count_sat: Some(1),
-            exec_stack_elem_count_dissat: Some(1), 
+            exec_stack_elem_count_dissat: Some(1),
         }
     }
 
@@ -293,9 +293,9 @@ impl Property for ExtData {
             pk_cost: num_cost + 33 * n + 1 + (n - 1) + 1,
             has_free_verify: true,
             ops: OpLimits::new(n, Some(0), Some(0)),
-            stack_elem_count_sat: Some(162 * k + (n - k)),
+            stack_elem_count_sat: Some(145 * k + (n - k)),
             stack_elem_count_dissat: Some(n),
-            max_sat_size: Some((3002 * k + (n - k), 3002 * k + (n - k))),
+            max_sat_size: Some((2713 * k + (n - k), 2713 * k + (n - k))),
             max_dissat_size: Some((n, n)),
             timelock_info: TimelockInfo::default(),
             exec_stack_elem_count_sat: Some(2),
@@ -891,17 +891,16 @@ impl Property for ExtData {
                 });
 
         ops_count_sat_vec.sort_by(sat_minus_dissat);
-        let op_count_sat =
-            ops_count_sat_vec
-                .iter()
-                .enumerate()
-                .try_fold(0, |acc, (i, &(x, y))| {
-                    if i <= k {
-                        x.map(|x| x + acc)
-                    } else {
-                        Some(y + acc)
-                    }
-                });
+        let op_count_sat = ops_count_sat_vec
+            .iter()
+            .enumerate()
+            .try_fold(0, |acc, (i, &(x, y))| {
+                if i <= k {
+                    x.map(|x| x + acc)
+                } else {
+                    Some(y + acc)
+                }
+            });
 
         Ok(ExtData {
             pk_cost: pk_cost + n - 1, //all pk cost + (n-1)*ADD

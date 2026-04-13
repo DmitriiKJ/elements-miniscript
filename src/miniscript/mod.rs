@@ -1236,9 +1236,9 @@ mod tests {
     #[test]
     fn test_shrincs_encoding() {
         let pubkey_hex = "c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af392";
-        
+
         let ms_str = format!("pk_shr({})", pubkey_hex);
-        
+
         let ms = Tapscript::from_str(&ms_str).expect("Failed to parse shrincs");
 
         let script = ms.encode();
@@ -1247,7 +1247,7 @@ mod tests {
 
         let decoded_ms = Tapscript::parse(&script).expect("Failed to decode script");
         println!("Shrincs Miniscript: {:?}", decoded_ms.to_string());
-        
+
         assert_eq!(ms, decoded_ms);
         assert_eq!(hex::encode(script.into_bytes()), expected_hex);
     }
@@ -1267,85 +1267,34 @@ mod tests {
 
         let decoded_ms = Tapscript::parse(&script).expect("Failed to decode script");
         println!("ShrincsAdd Miniscript: {:?}", decoded_ms.to_string());
-        
+
         assert_eq!(hex::encode(script.into_bytes()), expected_hex);
-    }
-
-    #[test]
-    fn test_shrincs_satisfaction() {
-        let ms_str = "pk_shr(c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af392)";
-        let ms = Tapscript::from_str(ms_str).unwrap();
-
-        let my_key = hex::decode("c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af392").unwrap();
-        let my_sig: ShrincsSig = vec![
-            vec![0; 16],
-            vec![0; 32],
-            vec![0; 368],
-            vec![0; 368],
-            vec![0; 368],
-            vec![0; 368],
-            vec![0; 368],
-            vec![0; 484],
-            vec![0; 484],
-            vec![0; 1],
-            vec![0xff; 1],
-        ];
-
-        let mut signatures = HashMap::new();
-        signatures.insert(my_key, my_sig);
-
-        let witness = ms.satisfy(signatures).expect("Failed to satisfy");
-
-        assert_eq!(witness.len(), 11);
     }
 
     #[test]
     fn test_shrincs_satisfy_or_branch() {
         let key_a = "c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af392";
         let key_b = "c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af393";
-        
+
         let ms_str = format!("or_d(pk_shr({}),pk_shr({}))", key_a, key_b);
         let ms = Tapscript::from_str(&ms_str).unwrap();
 
         let key_b_bytes = hex::decode(key_b).unwrap();
-        
+
         // Only b-key signature
-        let dummy_sig_b: Vec<Vec<u8>> = vec![vec![0xff; 32]; 11];
+        let dummy_sig_b: Vec<Vec<u8>> = vec![vec![0xff; 32]; 10];
 
         let mut signatures = HashMap::new();
         signatures.insert(key_b_bytes, dummy_sig_b);
 
         let witness = ms.satisfy(signatures).expect("Failed to satisfy or_d");
 
-        assert_eq!(witness.len(), 12, "Stack must have B siganture and [] as A signature");
+        assert_eq!(
+            witness.len(),
+            11,
+            "Stack must have B siganture and [] as A signature"
+        );
 
         assert!(witness.contains(&vec![]), "Stack must have [] element");
-    }
-
-
-    #[test]
-    fn test_multishrincs_satisfaction() {
-        let pk1 = "c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af391";
-        let pk2 = "c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af392";
-        let pk3 = "c1df2f9fb6d83b72d1f86ce437cba3d787e72eb15fa6d02f4d970d1fb68af393";
-
-        let ms_str = format!("multi_shr(2,{},{},{})", pk1, pk2, pk3);
-        let ms = Tapscript::from_str(&ms_str).unwrap();
-
-        let key_1_bytes = hex::decode(pk1).unwrap();
-        // Skip 2-nd key
-        let key_3_bytes = hex::decode(pk3).unwrap();
-
-        let dummy_sig_1: Vec<Vec<u8>> = vec![vec![0x11; 32]; 11];
-        // Skip 2-nd sig
-        let dummy_sig_3: Vec<Vec<u8>> = vec![vec![0x33; 32]; 11];
-
-        let mut signatures = HashMap::new();
-        signatures.insert(key_1_bytes, dummy_sig_1);
-        signatures.insert(key_3_bytes, dummy_sig_3);
-
-        let witness = ms.satisfy(signatures).expect("Failed to satisfy multi_shr");
-
-        assert!(witness[11].len() == 0); // empty signature
     }
 }

@@ -33,12 +33,12 @@ Miniscript ensures that the witness in each script execution path satisfies the 
 - **SegWit v0 (P2WSH):** Maximum 100 witness elements.
 - **Taproot (Tapscript):** Maximum 1000 witness elements.
 
-Because SHRINCS signatures must be divided into smaller parts to bypass the `MAX_SCRIPT_ELEMENT_SIZE` (520 bytes) limit, a single stateful signature with state = 158/159 requires up to **162 stack elements**.
+Because SHRINCS signatures must be divided into smaller parts to bypass the `MAX_SCRIPT_ELEMENT_SIZE` (520 bytes) limit, a single stateful signature with state = 158/159 requires up to **145 stack elements**.
 
-Therefore, SHRINCS signatures can only be used in **Taproot**. Even then, the maximum number of signatures allowed in a single execution path (e.g., inside a multi_shr or or_d tree) is limited to 6 (162 * 6 = 972 elements).
+Therefore, SHRINCS signatures can only be used in **Taproot**. Even then, the maximum number of signatures allowed in a single execution path (e.g., inside a multi_shr or or_d tree) is limited to 6 (145 * 6 = 870 elements).
 
 Ways to solve it:
 
 - Combine multiple merkle path elements into a single witness element. For example, packing 5 elemetns into one element could reduce the required witness elements to ~33 per signature.
 
-- In most use cases, small state or stateless signatures are used, so we can limit signature state to 30 (for example) in miniscript, without changing elements opcodes or specification (which allows up to 159).
+- In most use cases, small state or stateless signatures are used, so we can limit signature state to 30 (for example) in miniscript, without changing elements opcodes or specification (which allows up to 142).
