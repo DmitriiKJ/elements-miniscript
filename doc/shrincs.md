@@ -3,7 +3,7 @@
 This document describes the usage of `OP_SHRINCS` and `OP_SHRINCSADD` within the Miniscript context, along with their current limits and architectural constraints.
 
 Before diving into the Miniscript integration, it is highly recommended to read the foundational documentation:
-- [**SHRINCS Specification**](https://github.com/BlockstreamResearch/shrincs-simplicity-verifier/blob/main/docs/shrincs_spec/main.pdf) — details about the underlying post-quantum signature algorithm.
+- [**SHRINCS Specification**](https://github.com/BlockstreamResearch/shrincs-specification/blob/main/shrincs_spec/main.pdf) — details about the underlying post-quantum signature algorithm.
 - [**Elements Opcodes Documentation**](https://github.com/DmitriiKJ/elements/blob/feature/shrincs_blocksign/doc/shrincs-opcodes.md) — explains how these opcodes are implemented at the C++ nodes.
 
 ## Usage

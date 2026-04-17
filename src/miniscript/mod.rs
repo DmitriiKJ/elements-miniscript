@@ -542,7 +542,6 @@ mod tests {
 
     use super::{Miniscript, ScriptContext, Segwitv0, Tap};
     use crate::extensions::CovExtArgs;
-    use crate::miniscript::satisfy::ShrincsSig;
     use crate::miniscript::types::{self, ExtData, Property, Type};
     use crate::miniscript::Terminal;
     use crate::policy::Liftable;
